@@ -29,6 +29,9 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import sys  # noqa: E402
+sys.path.insert(0, HERE)
+import rig  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 OUTDIR = os.path.join(ROOT, 'out', 'ant-bridge')
 
@@ -208,6 +211,7 @@ def paint_world(W, H, seed=12):
 # puppets
 # --------------------------------------------------------------------------- #
 SPR = {}
+PUP = {}
 
 
 def load_sprites():
@@ -216,11 +220,23 @@ def load_sprites():
         if f.endswith('.png'):
             SPR[f[:-4]] = Image.open(os.path.join(d, f)).convert('RGBA')
     SPR['ele_lie_m'] = SPR['ele_lie'].transpose(Image.FLIP_LEFT_RIGHT)
+    for name, spec in rig.SPECS.items():
+        PUP[name] = rig.Puppet(SPR[name], spec)
+
+
+def put_pup(cv, name, pose, blink, x, y, scale, rot=0.0, anchor=(0.5, 1.0), sx=1.0, sy=1.0):
+    """Bend the drawing with its rig, then place it like put(); the anchor is in the
+    un-padded drawing's terms, so a rigged and a still drawing land in the same place."""
+    im = PUP[name].render(pose, blink)
+    w0, h0 = SPR[name].size
+    P = rig.PAD
+    a = ((P + anchor[0] * w0) / (w0 + 2 * P), (P + anchor[1] * h0) / (h0 + 2 * P))
+    put(cv, im, x, y, scale, rot, a, sx, sy)
 
 
 def put(canvas, name, x, y, scale, rot=0.0, anchor=(0.5, 1.0), sx=1.0, sy=1.0, alpha=1.0, flip=False):
     """Composite sprite so that its anchor point lands on screen (x, y)."""
-    im = SPR[name]
+    im = name if isinstance(name, Image.Image) else SPR[name]
     if flip:
         im = im.transpose(Image.FLIP_LEFT_RIGHT)
     w, h = im.size
@@ -441,7 +457,21 @@ def frame(t):
         if sh == 'laugh':  # giggling: quick little shakes
             rot = 2.2 * math.sin(u * 2 * math.pi * 5.5) * (0.6 + 0.4 * math.sin(u * 3))
             bob = 4 * k * abs(math.sin(u * 2 * math.pi * 5.5))
-        put(cv, name, W * 0.5, H + 8 * k - bob, sc * pop, rot, (0.5, 1.0))
+        flapl = rig.flap(t, 0.45, 5)
+        flapr = rig.flap(t, 0.45, 5, 0.3)
+        if sh == 'surprise':   # ears flare out in surprise, then settle
+            e = 12 * math.exp(-u * 4) * math.cos(u * 9)
+            pose = {'earl': (e + flapl, 0, 0), 'earr': (-e - flapr, 0, 0), 'trunk': (3 * math.sin(u * 2.2), 0, 0)}
+            bl = rig.blink_amount(t, [S_SURPRISE + 1.25])
+        elif sh == 'think':    # slow ears, a blink, then they perk up at the idea
+            perk = 9 * ease_out((u - 1.7) / 0.25) if u > 1.7 else 0.0
+            pose = {'earl': (-flapl * 0.8 + perk, 0, 0), 'earr': (flapr * 0.8 - perk, 0, 0)}
+            bl = rig.blink_amount(t, [S_THINK + 0.8])
+        else:                  # laughing: trunk waves, ear flaps fast
+            pose = {'trunk': (-7 * math.sin(u * 2 * math.pi * 2.2), 0, 0),
+                    'earl': (12 * abs(math.sin(u * 2 * math.pi * 2.75)), 0, 0)}
+            bl = 0.0
+        put_pup(cv, name, pose, bl, W * 0.5, H + 8 * k - bob, sc * pop, rot, (0.5, 1.0))
         if sh == 'laugh':  # the culprits, marching across the top of his head
             top = sprite_top(name)
             im = SPR[name]
@@ -469,7 +499,11 @@ def frame(t):
         dd.ellipse([cxs - 190 * k * z, cys - 18 * k * z, cxs + 190 * k * z, cys + 18 * k * z],
                    fill=tuple(int(c * 255) for c in C['shadow']) + (90,))
         cv.alpha_composite(sh_l.filter(ImageFilter.GaussianBlur(8 * k)))
-        put(cv, 'ele_front', W * 0.5, H * 0.975, sc, 0.0, (0.5, 0.985), 1.0, breathe)
+        pose = {'earl': (-rig.flap(u, 0.5, 6), 0, 0), 'earr': (rig.flap(u, 0.5, 6, 0.25), 0, 0),
+                'trunk': (4 * math.sin(u * 1.7), 0, 0), 'head': (2 * math.sin(u * 0.9), 0, 0),
+                'deerhead': (5 * math.sin(u * 1.3 + 1), 0, 0), 'tail': (15 * math.sin(u * 3.2), 0, 0)}
+        bl = rig.blink_amount(t, [S_FINAL + 1.4, S_FINAL + 4.2, S_FINAL + 6.6])
+        put_pup(cv, 'ele_front', pose, bl, W * 0.5, H * 0.975, sc, 0.0, (0.5, 0.985), 1.0, breathe)
         for j, (xf, ph) in enumerate([(0.24, 0.0), (0.76, 1.3), (0.84, 2.1)]):
             hop = abs(math.sin(u * 2 * math.pi * 1.1 + ph)) * 7 * k
             put(cv, 'ant_cheering', W * xf, H * 0.965 - hop, 0.95 * k * z, 5 * math.sin(u * 7 + ph))
@@ -484,39 +518,38 @@ def frame(t):
 
     # ---- the elephant ---------------------------------------------------------
     if t < T_LIE:
+        x = WALK_X1
+        phase, amt, rot, sy = t * 0.8, 0.0, 0.0, 1.0
         if t < T_STOP:
             u = t / T_STOP
             x = lerp(WALK_X0, WALK_X1, u * 0.85 + 0.15 * math.sin(u * math.pi / 2))
-        else:
-            x = WALK_X1
-        step = t * 2 * math.pi * 1.6
-        walking = t < T_STOP
-        bob = abs(math.sin(step)) * 5 * k if walking else 0.0
-        rock = 1.5 * math.sin(step) if walking else 0.0
-        sy = 1.0
-        if sh == 'wide1' and T_REAR <= t < S_INSERT:   # rears back: about to stomp
-            rock = -7 * ease_out((t - T_REAR) / 0.4)
+            amt = 1 - sm(T_STOP - 0.3, T_STOP, t)
+        pose = rig.walk_pose(phase, amt, t=t)
+        if sh == 'wide1' and t >= T_REAR:   # rears back and lifts a foot: about to stomp
+            r = ease_out((t - T_REAR) / 0.4)
+            pose.update({'leg_nf': (0, 4 * r, -11 * r), 'head': (-5 * r, 0, 0),
+                         'trunk': (-10 * r, 0, 0), 'ear': (-8 * r, 0, 0)})
+            rot = -3 * r
         if sh == 'wide2':
             # walks up to the water, then squats down to lie across it
             w = (t - S_WIDE2) / 0.55
             x = lerp(WALK_X1, WALK_X2, ease_io(w))
-            bob = abs(math.sin((t - S_WIDE2) * 2 * math.pi * 1.8)) * 5 * k if w < 1 else 0.0
-            rock = 1.5 * math.sin((t - S_WIDE2) * 2 * math.pi * 1.8) if w < 1 else 0.0
+            amt = 1.0 if w < 1 else max(0.0, 1 - (w - 1) * 3)
+            pose = rig.walk_pose((t - S_WIDE2) * 1.6, amt, stride=10, t=t)
             sy = 1 - 0.1 * ease_io((t - (T_LIE - 0.35)) / 0.35) if t > T_LIE - 0.35 else 1.0
+        bob = abs(math.sin(phase * 4 * math.pi)) * 3 * k * amt
+        bl = rig.blink_amount(t, [2.2, 4.4, S_WIDE2 + 0.1])
         X, Y = scr(x, GROUND_WALK)
-        # shadow
         _shadow(cv, X, Y, 150 * k * z, 14 * k * z)
-        put(cv, 'ele_walk', X, Y - bob * z, POSE_SCALE * k * z, rock, (0.5, 0.97), 1 + (1 - sy) * 0.5, sy)
+        put_pup(cv, 'ele_walk', pose, bl, X, Y - bob * z, POSE_SCALE * k * z, rot, (0.5, 0.97), 1 + (1 - sy) * 0.5, sy)
     else:
         u = t - T_LIE
         sq = 0.1 * math.exp(-u * 8) * math.cos(u * 26)
         lx, ly = LIE
         X, Y = scr(lx, ly)
-        tick = 0.0
-        if S_ZOOM + 1.5 < t < S_FLOWER and any(ant_on_back(i, t) for i in range(ANT_N)):
-            tick = 0.006 * math.sin(t * 2 * math.pi * 4)   # wriggles a little while they tickle
         _shadow(cv, X, Y - 4 * k * z, 165 * k * z, 12 * k * z)
-        put(cv, 'ele_lie_m', X, Y, POSE_SCALE * k * z, tick * 60, (0.5, 1.0), 1 - sq * 0.6 + tick, 1 + sq)
+        put_pup(cv, 'ele_lie_m', lie_pose(t), rig.blink_amount(t, [16.6, 19.4, 25.6, 29.6]),
+                X, Y, POSE_SCALE * k * z, 0.0, (0.5, 1.0), 1 - sq * 0.6, 1 + sq)
         draw_dust(cv, cam, lx, ly - 0.005, T_LIE, t, W, H)
 
     # ---- the deer ---------------------------------------------------------------
@@ -578,7 +611,7 @@ def frame(t):
         u = t - S_FLOWER
         paw_b = lie_point(150, 127)
         paw_t = lie_point(145, 99)
-        tip = lie_point(156, 76)
+        tip = lie_point(*trunk_tip(t))
         walk = ease_io(min(u / 2.6, 1.0))
         climb = ease_io((u - 2.6) / 0.7) if u > 2.6 else 0.0
         bx = lerp(0.76, paw_b[0] + 0.02, walk)
@@ -612,6 +645,32 @@ def lie_point(px, py):
     W, H = G['W'], G['H']
     x0, y0, s = lie_rect(W, H)
     return (x0 + px * s) / W, (y0 + py * s) / H
+
+
+LIE_TRUNK_PIVOT, LIE_TRUNK_TIP = (120, 72), (156, 76)
+
+
+def trunk_lift(t):
+    return -14 * ease_io((t - (T_FLOWER_UP - 0.7)) / 0.6) if t > T_FLOWER_UP - 0.7 else 0.0
+
+
+def trunk_tip(t):
+    """The lying pose's trunk tip after the rig lifts it (weight there is about 0.9)."""
+    a = math.radians(trunk_lift(t) * 0.9)
+    px, py = LIE_TRUNK_PIVOT
+    dx, dy = LIE_TRUNK_TIP[0] - px, LIE_TRUNK_TIP[1] - py
+    return px + math.cos(a) * dx - math.sin(a) * dy, py + math.sin(a) * dx + math.cos(a) * dy
+
+
+def lie_pose(t):
+    tickled = S_ZOOM + 1.0 < t < S_FLOWER and any(ant_on_back(i, t) for i in range(ANT_N))
+    rate, amp = (2.0, 8.0) if tickled else (0.45, 5.0)
+    pose = {'breath': (0, 0, -1.3 * math.sin(t * 2 * math.pi * 0.4)),
+            'earl': (-rig.flap(t, rate, amp), 0, 0), 'earr': (rig.flap(t, rate, amp, 0.3), 0, 0),
+            'tail': (10 * math.sin(t * 2.6), 0, 0), 'trunk': (trunk_lift(t) + 2 * math.sin(t * 1.3), 0, 0)}
+    if tickled:   # giggling wriggle
+        pose['head'] = (2.5 * math.sin(t * 2 * math.pi * 3.5), 0, 0)
+    return pose
 
 
 def ant_on_back(i, t):
@@ -735,13 +794,14 @@ def synth(out_wav, W, H):
     phrase(S_WIDE2 + 0.6, S_LAUGH, 1.0, 0.09, 2)
     phrase(S_WIDE3, S_FLOWER, 1.125, 0.10)
     phrase(S_FINAL + 1.6, DUR - 2.5, 1.0, 0.09, 2)
-    # walking: a soft footstep on every bob
-    t = 0.12
-    while t < T_STOP:
+    # walking: a soft footstep each time the rig plants a foot (walk_pose ends a
+    # swing every half phase; phase = 0.8 t in the first wide)
+    t = 0.625
+    while t < T_STOP - 0.2:
         add(t, thud(), 0.3 + 0.2 * t / T_STOP, 0.33)
-        t += 0.5 / 1.6
-    # two more steps up to the water before he lies down
-    for tt in (S_WIDE2 + 0.1, S_WIDE2 + 0.38):
+        t += 0.625
+    # two more steps up to the water (phase = 1.6 (t - S_WIDE2)) before he lies down
+    for tt in (S_WIDE2 + 0.3125, S_WIDE2 + 0.625):
         add(tt, thud(), 0.45, 0.33)
     # rearing back to stomp: a rising whistle that stops dead when he sees them
     t = tt_(S_INSERT + 0.9 - T_REAR)
