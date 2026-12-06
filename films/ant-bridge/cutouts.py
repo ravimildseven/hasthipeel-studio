@@ -97,6 +97,8 @@ def cut(img, box):
 # patches of a crop to clear after cutting (crop pixel boxes): the sheet's own
 # ants touching the lying pose's paw; this film's ants are separate puppets
 ERASE = {'ele_lie': [(0, 108, 70, 130)]}
+# leftover sheet background trapped inside a drawing (crop pixel boxes)
+CREAM = {'ele_walk': [(80, 148, 106, 172), (12, 110, 28, 130)]}
 
 
 def main():
@@ -117,6 +119,14 @@ def main():
             lab, n = ndimage.label(keep)
             sizes = ndimage.sum(keep, lab, range(1, n + 1))
             a[lab != 1 + int(np.argmax(sizes)), 3] = 0
+            im = Image.fromarray(a, 'RGBA')
+        for (ex0, ey0, ex1, ey1) in CREAM.get(name, []):
+            a = np.asarray(im).copy()
+            px = a[ey0:ey1, ex0:ex1].astype(int)
+            lum = px[..., :3] @ np.array([0.3, 0.59, 0.11])
+            cream = (lum > 195) & (px[..., 0] - px[..., 2] > 12)
+            cream = ndimage.binary_dilation(cream, iterations=1)
+            a[ey0:ey1, ex0:ex1, 3][cream] = 0
             im = Image.fromarray(a, 'RGBA')
         im.save(os.path.join(OUT, name + '.png'))
         tiles.append(im)
