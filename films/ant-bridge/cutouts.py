@@ -24,6 +24,7 @@ BOXES = {
     'ele_walk':      (322, 660, 545, 845, 120, 'ink'),
     'ele_lie':       (580, 696, 756, 826, 120, 'ink'),
     'ele_front':     (22, 108, 266, 396, 120, 'ink'),
+    'ele_sit34':     (258, 110, 532, 390, 120, 'ink'),
     'head_curious':   (166, 466, 318, 608, 26, 'largest'),
     'head_surprised': (318, 466, 466, 608, 26, 'largest'),
     'head_thoughtful': (466, 466, 616, 608, 26, 'largest'),
@@ -37,7 +38,7 @@ BOXES = {
 }
 
 
-GROW = {BOXES['ele_walk']: 3, BOXES['ele_lie']: 3}
+GROW = {BOXES['ele_walk']: 3, BOXES['ele_lie']: 3, BOXES['ele_sit34']: 2}
 
 
 def border_colour(a):

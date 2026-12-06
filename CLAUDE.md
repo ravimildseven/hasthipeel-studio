@@ -89,8 +89,14 @@ roofs, banana and coconut palms) and real festivals and seasons.
   make-the-film method; `films/ant-bridge/rig.py` is the shared deformation rig):
   - `films/ant-bridge/`: the owner judged the walk a failure ("limp", then "dancing"). One flat
     drawing can't walk; don't stage walking or other big new actions without new drawings.
-  - `films/leaf-umbrella/`: the current pilot, staged without walking. Waiting for owner review
-    before any 1080p master.
+  - `films/leaf-umbrella/`: staged without walking. Owner verdict on the workprint: "not catchy"
+    (slow calm open, 16:9, no on-screen hook, no real date or cultural tie-in). No master.
+  - `films/star-lantern/`: *The Runaway Star*, a 30 s 9:16 Christmas Short built on that feedback
+    (opens mid-action with a title, festival tie-in, trunk-wave sign-off). Waiting for owner review
+    before any 1080×1920 master.
+  - The owner named the channel for these films: **HasthiPeel**. The channel lives in the Shorts
+    tab; its best views come from real festival/calendar tie-ins (Navratri days) and a village
+    story with a person, not generic nature vignettes.
 - **Next (owner):** the pronunciation of "HasthiPeel" for the narrator; a name for the frog
   (Konkani preferred); Konkani signature words; 4 background plates; narration N01–N27; the
   HasthiPeel sound set.
