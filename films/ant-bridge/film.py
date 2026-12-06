@@ -269,12 +269,55 @@ def _paste_clip(canvas, im, x0, y0):
 
 # scale of the pose-row drawings in the wide shot (screen px per sheet px at 960x540)
 POSE_SCALE = 1.45
+
+
+class WalkPath:
+    """A steady walk that slows to a stop. Position and leg phase both come
+    from the distance travelled, so planted feet stay put on the ground.
+    speed is in sheet pixels per second (the puppet's own pixels)."""
+
+    def __init__(self, t0, t1, slow, x1, speed=None, x0=None, phase0=0.0):
+        self.t0, self.t1, self.slow, self.phase0 = t0, t1, slow, phase0
+        self.ts = np.linspace(t0, t1, 4000)
+        g = 1 - np.clip((self.ts - (t1 - slow)) / slow, 0, 1)
+        g = 1 - (1 - g) ** 2 * (1 + 2 * g)           # smooth slow-down
+        self.g = g
+        self.F = np.concatenate([[0], np.cumsum((g[1:] + g[:-1]) / 2 * np.diff(self.ts))])
+        spw = 540 * (16 / 9) / POSE_SCALE           # sheet pixels per world width (16:9)
+        if speed is None:
+            speed = (x1 - x0) * spw / self.F[-1]
+        else:
+            x0 = x1 - speed * self.F[-1] / spw
+        self.speed, self.x0, self.x1, self.spw = speed, x0, x1, spw
+
+    def at(self, t):
+        """(x_world, phase, amt) at time t; frozen before t0 and after t1"""
+        tt = min(max(t, self.t0), self.t1)
+        d = self.speed * float(np.interp(tt, self.ts, self.F))
+        amt = float(np.interp(tt, self.ts, self.g)) if self.t0 <= t <= self.t1 else 0.0
+        return self.x0 + d / self.spw, self.phase0 + d / rig.CYCLE, amt
+
+    def steps(self):
+        """[(time, leg)] of every touch-down on this path"""
+        ph = self.phase0 + self.speed * self.F / rig.CYCLE
+        out = []
+        for i in range(len(self.ts) - 1):
+            for _, leg in rig.footfalls(ph[i], ph[i + 1]):
+                out.append((float(self.ts[i]), leg))
+        return out
+
+
 ANT_SCALE = 0.34
 
 
 # --------------------------------------------------------------------------- #
 # camera and the ants' road
 # --------------------------------------------------------------------------- #
+WALK1 = WalkPath(0.0, T_STOP, 0.8, WALK_X1, x0=WALK_X0, phase0=0.1)
+# after the close-ups he takes his last few steps to the water at the same pace
+WALK2 = WalkPath(S_WIDE2, T_LIE - 0.35, 0.45, WALK_X2, speed=WALK1.speed, phase0=0.46)
+
+
 def camera(t):
     """(cx, cy, zoom) in world fractions."""
     sh = shot(t)
@@ -518,30 +561,22 @@ def frame(t):
 
     # ---- the elephant ---------------------------------------------------------
     if t < T_LIE:
-        x = WALK_X1
-        phase, amt, rot, sy = t * 0.8, 0.0, 0.0, 1.0
-        if t < T_STOP:
-            u = t / T_STOP
-            x = lerp(WALK_X0, WALK_X1, u * 0.85 + 0.15 * math.sin(u * math.pi / 2))
-            amt = 1 - sm(T_STOP - 0.3, T_STOP, t)
-        pose = rig.walk_pose(phase, amt, t=t)
+        rot, sy = 0.0, 1.0
+        x, phase, amt = (WALK2 if sh == 'wide2' else WALK1).at(t)
+        pose, bob = rig.walk_pose(phase, amt, t=t)
         if sh == 'wide1' and t >= T_REAR:   # rears back and lifts a foot: about to stomp
             r = ease_out((t - T_REAR) / 0.4)
-            pose.update({'leg_nf': (0, 4 * r, -11 * r), 'head': (-5 * r, 0, 0),
+            a0, fx0, fy0 = pose['leg_nf']
+            pose.update({'leg_nf': (0, lerp(fx0, 4, r), lerp(fy0, -11, r)), 'head': (-5 * r, 0, 0),
                          'trunk': (-10 * r, 0, 0), 'ear': (-8 * r, 0, 0)})
             rot = -3 * r
-        if sh == 'wide2':
-            # walks up to the water, then squats down to lie across it
-            w = (t - S_WIDE2) / 0.55
-            x = lerp(WALK_X1, WALK_X2, ease_io(w))
-            amt = 1.0 if w < 1 else max(0.0, 1 - (w - 1) * 3)
-            pose = rig.walk_pose((t - S_WIDE2) * 1.6, amt, stride=10, t=t)
-            sy = 1 - 0.1 * ease_io((t - (T_LIE - 0.35)) / 0.35) if t > T_LIE - 0.35 else 1.0
-        bob = abs(math.sin(phase * 4 * math.pi)) * 3 * k * amt
+        if sh == 'wide2' and t > T_LIE - 0.35:   # squats down to lie across the water
+            sy = 1 - 0.1 * ease_io((t - (T_LIE - 0.35)) / 0.35)
+        bob *= POSE_SCALE * k
         bl = rig.blink_amount(t, [2.2, 4.4, S_WIDE2 + 0.1])
         X, Y = scr(x, GROUND_WALK)
         _shadow(cv, X, Y, 150 * k * z, 14 * k * z)
-        put_pup(cv, 'ele_walk', pose, bl, X, Y - bob * z, POSE_SCALE * k * z, rot, (0.5, 0.97), 1 + (1 - sy) * 0.5, sy)
+        put_pup(cv, 'ele_walk', pose, bl, X, Y + bob * z, POSE_SCALE * k * z, rot, (0.5, 0.97), 1 + (1 - sy) * 0.5, sy)
     else:
         u = t - T_LIE
         sq = 0.1 * math.exp(-u * 8) * math.cos(u * 26)
@@ -794,15 +829,12 @@ def synth(out_wav, W, H):
     phrase(S_WIDE2 + 0.6, S_LAUGH, 1.0, 0.09, 2)
     phrase(S_WIDE3, S_FLOWER, 1.125, 0.10)
     phrase(S_FINAL + 1.6, DUR - 2.5, 1.0, 0.09, 2)
-    # walking: a soft footstep each time the rig plants a foot (walk_pose ends a
-    # swing every half phase; phase = 0.8 t in the first wide)
-    t = 0.625
-    while t < T_STOP - 0.2:
-        add(t, thud(), 0.3 + 0.2 * t / T_STOP, 0.33)
-        t += 0.625
-    # two more steps up to the water (phase = 1.6 (t - S_WIDE2)) before he lies down
-    for tt in (S_WIDE2 + 0.3125, S_WIDE2 + 0.625):
-        add(tt, thud(), 0.45, 0.33)
+    # walking: a soft footstep each time a foot touches down (from the same walk
+    # paths the picture uses); near feet louder than far ones
+    for path in (WALK1, WALK2):
+        for tt, leg in path.steps():
+            near = leg in ('leg_nb', 'leg_nf')
+            add(tt, thud(1.0 if near else 0.7, 75 if near else 90), (0.40 if near else 0.22), 0.33)
     # rearing back to stomp: a rising whistle that stops dead when he sees them
     t = tt_(S_INSERT + 0.9 - T_REAR)
     f = 300 * (2.4 ** (t / t[-1]))

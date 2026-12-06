@@ -68,6 +68,7 @@ class Puppet:
         for name, p in spec.get('parts', {}).items():
             raw[name] = _shape(h, w, p['shape'], p.get('feather', 2.0))
         self.parts = {}
+        self.layers = []
         for name, p in spec.get('parts', {}).items():
             m = raw[name].copy()
             for o in p.get('add', []):
@@ -79,6 +80,9 @@ class Puppet:
             if 'vramp' in p:
                 m = m * _vramp(h, w, *p['vramp'])
             self.parts[name] = (m, (p['pivot'][0] + PAD, p['pivot'][1] + PAD))
+            if p.get('layer'):
+                hard = (_shape(h, w, p['shape'], 0) > 0.5).astype(np.float32)
+                self.layers.append((p['layer'], name, hard, hard * (m >= 0.3)))
         self.eyes = []
         for cx, cy, rx, ry in spec.get('eyes', []):
             cx, cy = cx + PAD, cy + PAD
@@ -109,28 +113,55 @@ class Puppet:
             rgb = rgb * (1 - lm) + INK * lm * self.alpha[..., None]
         return rgb
 
-    def render(self, pose, blink=0.0):
-        """pose: {part: (angle_deg, dx, dy)} -> RGBA PIL image, padded by PAD on every side."""
+    def _field(self, pose, only=None):
         dx = np.zeros((self.h, self.w), np.float32)
         dy = np.zeros((self.h, self.w), np.float32)
         for name, (ang, tx, ty) in pose.items():
             if name not in self.parts or (ang == 0 and tx == 0 and ty == 0):
+                continue
+            if only is not None and name != only:
                 continue
             wgt, (px, py) = self.parts[name]
             c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
             rx, ry = self.xx - px, self.yy - py
             dx += wgt * (c * rx - s * ry + px + tx - self.xx)
             dy += wgt * (s * rx + c * ry + py + ty - self.yy)
-        rgb = self._blink(self.rgb, blink)
+        return dx, dy
+
+    def _warp(self, rgb, alpha, dx, dy):
+        """premultiplied rgb, alpha -> warped (rgb, alpha), still premultiplied"""
         sx, sy = self.xx, self.yy
         for _ in range(3):   # invert the forward field: src = out - D(src)
             ddx = ndimage.map_coordinates(dx, [sy, sx], order=1, mode='nearest')
             ddy = ndimage.map_coordinates(dy, [sy, sx], order=1, mode='nearest')
             sx, sy = self.xx - ddx, self.yy - ddy
-        out = np.empty((self.h, self.w, 4), np.float32)
+        o = np.empty((self.h, self.w, 4), np.float32)
         for c in range(3):
-            out[..., c] = ndimage.map_coordinates(rgb[..., c], [sy, sx], order=1, mode='constant')
-        out[..., 3] = ndimage.map_coordinates(self.alpha, [sy, sx], order=1, mode='constant')
+            o[..., c] = ndimage.map_coordinates(rgb[..., c], [sy, sx], order=1, mode='constant')
+        o[..., 3] = ndimage.map_coordinates(alpha, [sy, sx], order=1, mode='constant')
+        return o
+
+    def render(self, pose, blink=0.0):
+        """pose: {part: (angle_deg, dx, dy)} -> RGBA PIL image, padded by PAD on every side."""
+        rgb = self._blink(self.rgb, blink)
+        if not self.layers:
+            out = self._warp(rgb, self.alpha, *self._field(pose))
+        else:
+            # the body keeps the top of every leg (where it barely moves) so no seam
+            # opens; the moving lower legs come only from their own layers
+            keep = np.ones((self.h, self.w), np.float32)
+            for _, _, _, low in self.layers:
+                keep = keep * (1 - low)
+            out = self._warp(rgb * keep[..., None], self.alpha * keep, *self._field(pose))
+            for depth in ('back', 'front'):
+                for kind, name, hard, _ in self.layers:
+                    if kind != depth:
+                        continue
+                    lay = self._warp(rgb * hard[..., None], self.alpha * hard, *self._field(pose, only=name))
+                    if depth == 'back':      # behind everything drawn so far
+                        out = out + lay * (1 - out[..., 3:4])
+                    else:                    # in front
+                        out = lay + out * (1 - lay[..., 3:4])
         a = np.clip(out[..., 3:4], 1e-4, 1)
         out[..., :3] = np.clip(out[..., :3] / a, 0, 1)
         return Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), 'RGBA')
@@ -157,9 +188,13 @@ SPECS = {
             'ear': dict(shape=Pg((114, 74), (84, 76), (70, 96), (74, 116), (100, 126), (120, 118), (124, 90)), pivot=(116, 78), ramp=(40, 0.8), feather=2.5),
             'trunk': dict(shape=Pg((160, 92), (196, 74), (216, 46), (222, 70), (206, 96), (178, 116), (160, 112)), pivot=(168, 100), ramp=(45, 1.3)),
             'tail': dict(shape=Pg((30, 106), (0, 128), (4, 150), (22, 140), (34, 118)), pivot=(30, 110), ramp=(34, 1.0)),
-            'leg_nb': dict(shape=Pg((10, 136), (44, 136), (44, 182), (10, 182)), pivot=(27, 134), vramp=(144, 164), feather=1.2),
-            'leg_fb': dict(shape=Pg((57, 147), (89, 147), (89, 180), (57, 180)), pivot=(73, 147), vramp=(152, 166), feather=1.2),
-            'leg_nf': dict(shape=Pg((109, 124), (145, 124), (145, 186), (109, 186)), pivot=(126, 124), vramp=(130, 158), feather=1.2),
+            # legs bend from the hip/shoulder down (vramp). Each leg is also its own
+            # layer, drawn in depth order (far legs, body, near legs), so legs that
+            # cross hide each other properly instead of tearing
+            'leg_nb': dict(shape=Pg((8, 132), (46, 132), (46, 184), (8, 184)), pivot=(27, 134), vramp=(140, 172), feather=1.5, layer='front'),
+            'leg_fb': dict(shape=Pg((55, 145), (90, 145), (90, 182), (55, 182)), pivot=(73, 147), vramp=(150, 172), feather=1.5, layer='back'),
+            'leg_ff': dict(shape=Pg((90, 150), (108, 150), (108, 182), (90, 182)), pivot=(99, 150), vramp=(152, 172), feather=1.5, layer='back'),
+            'leg_nf': dict(shape=Pg((108, 122), (147, 122), (147, 188), (108, 188)), pivot=(126, 124), vramp=(136, 176), feather=1.5, layer='front'),
         },
         eyes=[(137, 86, 5.0, 6.0), (165, 76, 3.6, 5.0)]),
     'ele_lie_m': dict(
@@ -214,27 +249,58 @@ SPECS = {
 # --------------------------------------------------------------------------- #
 # motion helpers
 # --------------------------------------------------------------------------- #
-def walk_pose(phase, amt=1.0, stride=7.0, t=0.0):
-    """Diagonal pairs step together; a planted foot slides back exactly as the
-    body moves forward (so it stays put on the ground); the swinging foot lifts."""
+# footfall order: near hind, far fore, near fore, far hind, evenly spaced, so
+# the near legs alternate on the half beat (a "diagonal couplets" walk)
+GAIT = (('leg_nb', 0.00, 1.0), ('leg_ff', 0.25, 0.75), ('leg_nf', 0.50, 1.0), ('leg_fb', 0.75, 0.75))
+CYCLE = 30.0      # sheet pixels the body travels per full cycle
+DUTY = 0.65       # fraction of the cycle each foot is on the ground
+
+
+def leg_phase(phase, footfall):
+    """0 at the moment this foot touches down."""
+    return (phase - footfall) % 1.0
+
+
+def walk_pose(phase, amt=1.0, t=0.0):
+    """Return (pose, bob). Every planted foot slides back exactly as far as the
+    body travels (phase must advance by distance / CYCLE), so feet never skid.
+    amt (0..1) fades the lift and the secondary motion as he slows down.
+    bob is the body's dip in sheet pixels (positive = lower)."""
     pose = {}
-    for name, off, k in (('leg_nf', 0.0, 1.0), ('leg_fb', 0.0, 0.7), ('leg_nb', 0.5, 0.8)):
-        p = (phase + off) % 1.0
-        if p < 0.6:
-            u = p / 0.6
-            fx, lift = stride * (1 - 2 * u), 0.0
-        else:
-            u = (p - 0.6) / 0.4
-            fx = stride * (-1 + 2 * (u * u * (3 - 2 * u)))
-            lift = 5.0 * math.sin(u * math.pi)
-        pose[name] = (0.0, fx * amt * k, -lift * amt * k)
-    b = phase * 4 * math.pi
-    pose['head'] = (1.8 * math.sin(b - 0.8) * amt, 0.0, -1.2 * math.sin(b) * amt)
-    pose['ear'] = (7 * math.sin(b - 1.6) * amt + 2 * math.sin(t * 1.3), 0.0, 0.0)
-    pose['trunk'] = (5 * math.sin(phase * 2 * math.pi - 1.0) * amt + 2 * math.sin(t * 1.1), 0.0, 0.0)
-    pose['tail'] = (14 * math.sin(phase * 2 * math.pi + 0.5) * amt + 4 * math.sin(t * 2.3), 0.0, 0.0)
-    pose['deer'] = (2.5 * math.sin(b - 1.2) * amt, 0.0, -1.5 * math.sin(b - 0.6) * amt)
-    return pose
+    reach = CYCLE * DUTY / 2           # foot travel either side of where it was drawn
+    for name, ff, lift_k in GAIT:
+        p = leg_phase(phase, ff)
+        if p < DUTY:                   # planted: front of the stride -> back
+            fx, lift = reach * (1 - 2 * p / DUTY), 0.0
+        else:                          # swinging forward, lifted
+            u = (p - DUTY) / (1 - DUTY)
+            fx = reach * (-1 + 2 * (u * u * (3 - 2 * u)))
+            lift = 6.0 * lift_k * math.sin(u * math.pi) ** 1.5
+        pose[name] = (0.0, fx, -lift * amt)
+    # the body settles a little onto each foot as it lands (4 even dips), a bit
+    # more on the near feet (2 even dips): symmetric, so no limp
+    b4 = 0.5 - 0.5 * math.cos(2 * math.pi * 4 * (phase - 0.06))
+    b2 = 0.5 - 0.5 * math.cos(2 * math.pi * 2 * (phase - 0.08))
+    bob = (0.6 * b4 + 1.2 * b2) * amt
+    c2 = 2 * math.pi * 2 * phase
+    pose['head'] = (1.6 * math.sin(c2 - 1.9) * amt, 0.0, 0.8 * math.cos(c2 - 0.5) * amt)
+    pose['ear'] = (6 * math.sin(c2 - 2.6) * amt + 2 * math.sin(t * 1.3), 0.0, 0.0)
+    pose['trunk'] = (4 * math.sin(2 * math.pi * phase - 1.0) * amt + 2 * math.sin(t * 1.1), 0.0, 0.0)
+    pose['tail'] = (12 * math.sin(2 * math.pi * phase + 0.5) * amt + 4 * math.sin(t * 2.3), 0.0, 0.0)
+    pose['deer'] = (2.0 * math.sin(c2 - 2.2) * amt, 0.0, 1.2 * math.cos(c2 - 0.9) * amt)
+    return pose, bob
+
+
+def footfalls(phase0, phase1):
+    """[(phase, leg_name)] for every touch-down between two phases."""
+    out = []
+    for name, ff, _ in GAIT:
+        n = math.ceil(phase0 - ff)
+        while n + ff < phase1:
+            if n + ff >= phase0:
+                out.append((n + ff, name))
+            n += 1
+    return sorted(out)
 
 
 def flap(t, rate=0.55, amp=5.0, ph=0.0):
