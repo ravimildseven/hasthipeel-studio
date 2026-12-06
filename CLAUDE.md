@@ -85,9 +85,12 @@ roofs, banana and coconut palms) and real festivals and seasons.
   16:9/9:16 scene layout, pilot script for Episode 1 *The Paper Boat*.
 - **Test only:** `tests/make-the-film-puddle/` is a make-the-film render test with a *code-drawn
   lookalike* elephant. It is **not the mascot**: never use it in episodes or offer it as a mascot option.
-- **Series pilot workprint:** `films/ant-bridge/` is a 41 s film that uses the canonical sheet's own
-  drawings as cut-out puppets (made with the make-the-film method). Waiting for owner review before
-  any 1080p master.
+- **Series pilot workprints** (canonical sheet's own drawings as rigged cut-out puppets, made with the
+  make-the-film method; `films/ant-bridge/rig.py` is the shared deformation rig):
+  - `films/ant-bridge/`: the owner judged the walk a failure ("limp", then "dancing"). One flat
+    drawing can't walk; don't stage walking or other big new actions without new drawings.
+  - `films/leaf-umbrella/`: the current pilot, staged without walking. Waiting for owner review
+    before any 1080p master.
 - **Next (owner):** the pronunciation of "HasthiPeel" for the narrator; a name for the frog
   (Konkani preferred); Konkani signature words; 4 background plates; narration N01–N27; the
   HasthiPeel sound set.
