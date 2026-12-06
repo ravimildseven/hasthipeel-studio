@@ -83,6 +83,8 @@ roofs, banana and coconut palms) and real festivals and seasons.
 ## Status (keep this section current)
 - **Done:** rig v2 (expressions, blink, walk, wave, audio-driven mouth), overlays, rain, Ken Burns,
   16:9/9:16 scene layout, pilot script for Episode 1 *The Paper Boat*.
+- **Test only:** `tests/make-the-film-puddle/` is a make-the-film render test with a *code-drawn
+  lookalike* elephant. It is **not the mascot**: never use it in episodes or offer it as a mascot option.
 - **Next (owner):** the pronunciation of "HasthiPeel" for the narrator; a name for the frog
   (Konkani preferred); Konkani signature words; 4 background plates; narration N01–N27; the
   HasthiPeel sound set.
